@@ -296,7 +296,7 @@ def test_wilor_image_pipeline():
     from wilor_mini.pipelines.wilor_hand_pose3d_estimation_pipeline import WiLorHandPose3dEstimationPipeline
 
     LIGHT_PURPLE = (0.25098039, 0.274117647, 0.65882353)
-    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    device = torch.device("musa") if torch.musa.is_available() else torch.device("cpu")
     dtype = torch.float16
 
     pipe = WiLorHandPose3dEstimationPipeline(device=device, dtype=dtype, verbose=False)
@@ -354,7 +354,7 @@ def test_wilor_video_pipeline():
     from wilor_mini.pipelines.wilor_hand_pose3d_estimation_pipeline import WiLorHandPose3dEstimationPipeline
 
     LIGHT_PURPLE = (0.25098039, 0.274117647, 0.65882353)
-    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    device = torch.device("musa") if torch.musa.is_available() else torch.device("cpu")
     dtype = torch.float16
 
     pipe = WiLorHandPose3dEstimationPipeline(device=device, dtype=dtype)
@@ -427,4 +427,4 @@ def test_wilor_video_pipeline():
 
 if __name__ == '__main__':
     test_wilor_image_pipeline()
-    # test_wilor_video_pipeline()
+# test_wilor_video_pipeline()
