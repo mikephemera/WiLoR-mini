@@ -34,8 +34,14 @@ class WiLorHandPose3dEstimationPipeline:
             camera translation properly.
         """
         # default to use CPU
-        self.device = kwargs.get("device", torch.device("cpu"))
+        self.device = torch.device(kwargs.get("device", "cpu"))
         self.dtype = kwargs.get("dtype", torch.float32)
+        if self.device.type == "musa":
+            import torch_musa  # noqa: F401
+
+            if not torch.musa.is_available():
+                raise RuntimeError(f"MUSA device requested but unavailable: {self.device}")
+            torch.musa.set_device(self.device)
         self.FOCAL_LENGTH =  kwargs.get("focal_length", 5000)
         self.IMAGE_SIZE = 256
         self.WILOR_MINI_REPO_ID = kwargs.get("WILOR_MINI_REPO_ID", "warmshao/WiLoR-mini")
@@ -62,17 +68,32 @@ class WiLorHandPose3dEstimationPipeline:
             self.logger.info(f"download wilor pretrained model {wilor_model_path} from huggingface")
             hf_hub_download(repo_id=self.WILOR_MINI_REPO_ID, subfolder="pretrained_models", filename="wilor_final.ckpt",
                             local_dir=wilor_pretrained_dir)
-        self.wilor_model.load_state_dict(torch.load(wilor_model_path)["state_dict"], strict=False)
+        checkpoint = torch.load(wilor_model_path, map_location="cpu", weights_only=True)
+        self.wilor_model.load_state_dict(checkpoint["state_dict"], strict=False)
         self.wilor_model.eval()
         self.wilor_model.to(self.device, dtype=self.dtype)
 
         yolo_model_path = os.path.join(wilor_pretrained_dir, "pretrained_models", "detector.pt")
         if not os.path.exists(yolo_model_path):
-            self.logger.info(f"download yolo pretrained model {wilor_model_path} from huggingface")
+            self.logger.info(f"download yolo pretrained model {yolo_model_path} from huggingface")
             hf_hub_download(repo_id=self.WILOR_MINI_REPO_ID, subfolder="pretrained_models", filename="detector.pt",
                             local_dir=wilor_pretrained_dir)
         self.logger.info(f"loading Yolo hand detection model >>> ")
-        self.hand_detector = YOLO(yolo_model_path)
+        # Ultralytics 8.x calls torch.load without an explicit ``weights_only``
+        # argument. PyTorch 2.6+ therefore defaults to safe weights-only
+        # unpickling, which rejects this trusted local PoseModel checkpoint.
+        # Scope the compatibility override to this one local checkpoint load;
+        # do not change the process-wide default for unrelated downloads.
+        force_no_weights_only = "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"
+        previous_force_no_weights_only = os.environ.get(force_no_weights_only)
+        os.environ[force_no_weights_only] = "1"
+        try:
+            self.hand_detector = YOLO(yolo_model_path)
+        finally:
+            if previous_force_no_weights_only is None:
+                os.environ.pop(force_no_weights_only, None)
+            else:
+                os.environ[force_no_weights_only] = previous_force_no_weights_only
         self.hand_detector.to(self.device)
 
     @torch.no_grad()
@@ -86,10 +107,17 @@ class WiLorHandPose3dEstimationPipeline:
             hand_bbox = det.boxes.data.cpu().detach().squeeze().numpy()
             is_rights.append(det.boxes.cls.cpu().detach().squeeze().item())
             bboxes.append(hand_bbox[:4].tolist())
-            detect_rets.append({"hand_bbox": bboxes[-1], "is_right": is_rights[-1]})
+            bbox_conf = float(det.boxes.conf.cpu().detach().squeeze().item())
+            detect_rets.append(
+                {
+                    "hand_bbox": bboxes[-1],
+                    "is_right": is_rights[-1],
+                    "bbox_conf": bbox_conf,
+                }
+            )
 
         if len(bboxes) == 0:
-            self.logger.warn("No hand detected!")
+            self.logger.warning("No hand detected!")
             return detect_rets
 
         bboxes = np.stack(bboxes)
@@ -165,7 +193,7 @@ class WiLorHandPose3dEstimationPipeline:
         self.logger.info("Predict with hand bboxes Input >>> ")
         detect_rets = []
         if len(bboxes) == 0:
-            self.logger.warn("No hand detected!")
+            self.logger.warning("No hand detected!")
             return detect_rets
         for i in range(bboxes.shape[0]):
             detect_rets.append({"hand_bbox": bboxes[i, :4].tolist(), "is_right": is_rights[i]})
